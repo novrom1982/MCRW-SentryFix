@@ -205,3 +205,116 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             sanitizeOffhand(player);
         }
     }
+    private void sanitizeOffhand(Player player) {
+        if (!player.isOnline()) return;
+        PlayerInventory inv = player.getInventory();
+        ItemStack offHand = inv.getItemInOffHand();
+        if (isIllegalItem(offHand)) {
+            inv.setItemInOffHand(createPoopItem());
+            notifyPunishment(player);
+        }
+    }
+
+    private boolean isIllegalItem(ItemStack item) {
+        if (item == null || item.getType().isAir()) {
+            return false;
+        }
+        if (whitelistedMaterials.contains(item.getType())) {
+            return false;
+        }
+
+        // 1. Проверка запрещённых для креатива технических блоков (командные блоки, структурные, спавнеры и т.д.)
+        Material type = item.getType();
+        if (type == Material.COMMAND_BLOCK
+                || type == Material.CHAIN_COMMAND_BLOCK
+                || type == Material.REPEATING_COMMAND_BLOCK
+                || type == Material.COMMAND_BLOCK_MINECART
+                || type == Material.STRUCTURE_BLOCK
+                || type == Material.STRUCTURE_VOID
+                || type == Material.JIGSAW
+                || type == Material.DEBUG_STICK
+                || type == Material.LIGHT
+                || type == Material.SPAWNER
+                || type == Material.TRIAL_SPAWNER) {
+            return true;
+        }
+
+        // 2. Проверка зачарований (уровень выше ванильного или несовместимые чары)
+        if (blockInvalidEnchants) {
+            ItemEnchantments enchantments = item.getData(DataComponentTypes.ENCHANTMENTS);
+            if (enchantments != null && !enchantments.enchantments().isEmpty()) {
+                Map<Enchantment, Integer> map = enchantments.enchantments();
+                for (Map.Entry<Enchantment, Integer> entry : map.entrySet()) {
+                    Enchantment ench = entry.getKey();
+                    int level = entry.getValue();
+                    if (level < 1 || level > ench.getMaxLevel()) {
+                        return true;
+                    }
+                    if (!allowIncompatibleEnchants) {
+                        for (Enchantment other : map.keySet()) {
+                            if (!ench.equals(other) && ench.conflictsWith(other)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Проверка модификаторов атрибутов (урон +1000, скорость, здоровье и т.д.)
+        if (blockCustomAttributes) {
+            ItemAttributeModifiers modifiers = item.getData(DataComponentTypes.ATTRIBUTE_MODIFIERS);
+            if (modifiers != null && !modifiers.modifiers().isEmpty()) {
+                for (ItemAttributeModifiers.Entry entry : modifiers.modifiers()) {
+                    double amount = Math.abs(entry.modifier().getAmount());
+                    if (amount > maxAttributeAmount) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 4. Проверка неванильных зелий (кастомные эффекты, уровни выше 2 или длительность > 10 мин)
+        if (blockNonVanillaPotions) {
+            PotionContents potion = item.getData(DataComponentTypes.POTION_CONTENTS);
+            if (potion != null) {
+                if (!potion.customEffects().isEmpty()) {
+                    return true;
+                }
+                PotionType baseType = potion.potion();
+                if (baseType != null) {
+                    for (PotionEffect effect : baseType.getPotionEffects()) {
+                        if (effect.getAmplifier() > 3 || effect.getDuration() > 20 * 600) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private ItemStack createPoopItem() {
+        ItemStack poop = new ItemStack(Material.BROWN_DYE, 1);
+        ItemMeta meta = poop.getItemMeta();
+        if (meta != null) {
+            Component displayName = MM.deserialize("<#6E472B><bold>💩 Какашка</bold>")
+                    .decoration(TextDecoration.ITALIC, false);
+            meta.displayName(displayName);
+            meta.lore(List.of(
+                    MM.deserialize("<gray>Ваш читерский предмет был конфискован!")
+                            .decoration(TextDecoration.ITALIC, false),
+                    MM.deserialize("<dark_gray>Защита MC Real World")
+                            .decoration(TextDecoration.ITALIC, false)
+            ));
+            poop.setItemMeta(meta);
+        }
+        return poop;
+    }
+
+    private void notifyPunishment(Player player) {
+        player.sendMessage(MM.deserialize("<#6E472B><bold>[MCRW]</bold> <red>Читерские предметы запрещены даже в левой руке! Держите <bold>Какашку</bold>."));
+        player.playSound(player.getLocation(), Sound.ENTITY_SLIME_SQUISH, 1.0f, 0.6f);
+    }
+}
