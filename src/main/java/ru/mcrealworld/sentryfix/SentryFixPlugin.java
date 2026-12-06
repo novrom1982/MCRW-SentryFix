@@ -119,13 +119,17 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         Player player = event.getPlayer();
         if (player.hasPermission(BYPASS_PERM)) return;
 
-        ItemStack goingToOffhand = event.getOffHandItem();
-        if (isIllegalItem(goingToOffhand)) {
-            event.setOffHandItem(createPoopItem());
-            if (isIllegalItem(event.getMainHandItem())) {
-                event.setMainHandItem(createPoopItem());
-            }
+        boolean swapOff = isIllegalItem(event.getOffHandItem());
+        boolean swapMain = isIllegalItem(event.getMainHandItem());
+        if (swapOff || swapMain) {
+            event.setCancelled(true);
             notifyPunishment(player);
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                if (swapOff) player.getInventory().setItemInMainHand(createPoopItem());
+                if (swapMain) player.getInventory().setItemInOffHand(createPoopItem());
+                player.updateInventory();
+            });
         }
     }
 
@@ -139,33 +143,48 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
                 || event.getRawSlot() == OFFHAND_RAW_SLOT
                 || event.getClick() == ClickType.SWAP_OFFHAND;
 
-        if (touchedOffhand) {
-            if (isIllegalItem(event.getCursor())) {
-                event.setCursor(createPoopItem());
-                notifyPunishment(player);
-            }
-            if (isIllegalItem(event.getCurrentItem())) {
-                event.setCurrentItem(createPoopItem());
-                notifyPunishment(player);
-            }
+        if (touchedOffhand && (isIllegalItem(event.getCursor()) || isIllegalItem(event.getCurrentItem()))) {
+            event.setCancelled(true);
+            notifyPunishment(player);
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                player.setItemOnCursor(null);
+                player.getInventory().setItemInOffHand(createPoopItem());
+                player.updateInventory();
+            });
+            return;
         }
 
         Bukkit.getScheduler().runTask(this, () -> sanitizeOffhand(player));
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onInventoryCreative(InventoryCreativeEvent event) {
         if (!enabledModule) return;
         if (!(event.getWhoClicked() instanceof Player player)) return;
         if (player.hasPermission(BYPASS_PERM)) return;
 
-        if (event.getSlot() == OFFHAND_INV_SLOT || event.getRawSlot() == OFFHAND_RAW_SLOT) {
-            if (isIllegalItem(event.getCursor()) || isIllegalItem(event.getCurrentItem())) {
-                event.setCursor(createPoopItem());
-                event.setCurrentItem(createPoopItem());
-                notifyPunishment(player);
-            }
+        if (isIllegalItem(event.getCursor()) || isIllegalItem(event.getCurrentItem())) {
+            event.setCancelled(true);
+            int slot = event.getSlot();
+            int rawSlot = event.getRawSlot();
+            notifyPunishment(player);
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                player.setItemOnCursor(null);
+                PlayerInventory inv = player.getInventory();
+                if (slot == OFFHAND_INV_SLOT || rawSlot == OFFHAND_RAW_SLOT) {
+                    inv.setItemInOffHand(createPoopItem());
+                } else if (slot >= 0 && slot < inv.getSize()) {
+                    inv.setItem(slot, createPoopItem());
+                } else {
+                    inv.setItemInOffHand(createPoopItem());
+                }
+                player.updateInventory();
+            });
+            return;
         }
+
         Bukkit.getScheduler().runTask(this, () -> sanitizeOffhand(player));
     }
 
@@ -178,8 +197,13 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         if (event.getRawSlots().contains(OFFHAND_RAW_SLOT) || event.getInventorySlots().contains(OFFHAND_INV_SLOT)) {
             if (isIllegalItem(event.getOldCursor())) {
                 event.setCancelled(true);
-                player.getInventory().setItemInOffHand(createPoopItem());
                 notifyPunishment(player);
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (!player.isOnline()) return;
+                    player.setItemOnCursor(null);
+                    player.getInventory().setItemInOffHand(createPoopItem());
+                    player.updateInventory();
+                });
             }
         }
     }
@@ -192,8 +216,12 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
         if (event.getHand() == EquipmentSlot.OFF_HAND && isIllegalItem(event.getItem())) {
             event.setCancelled(true);
-            player.getInventory().setItemInOffHand(createPoopItem());
             notifyPunishment(player);
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                player.getInventory().setItemInOffHand(createPoopItem());
+                player.updateInventory();
+            });
         }
     }
 
@@ -205,6 +233,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             sanitizeOffhand(player);
         }
     }
+
     private void sanitizeOffhand(Player player) {
         if (!player.isOnline()) return;
         PlayerInventory inv = player.getInventory();
@@ -212,6 +241,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         if (isIllegalItem(offHand)) {
             inv.setItemInOffHand(createPoopItem());
             notifyPunishment(player);
+            player.updateInventory();
         }
     }
 
@@ -223,7 +253,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             return false;
         }
 
-        // 1. Проверка запрещённых для креатива технических блоков (командные блоки, структурные, спавнеры и т.д.)
         Material type = item.getType();
         if (type == Material.COMMAND_BLOCK
                 || type == Material.CHAIN_COMMAND_BLOCK
@@ -239,7 +268,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             return true;
         }
 
-        // 2. Проверка зачарований (уровень выше ванильного или несовместимые чары)
         if (blockInvalidEnchants) {
             ItemEnchantments enchantments = item.getData(DataComponentTypes.ENCHANTMENTS);
             if (enchantments != null && !enchantments.enchantments().isEmpty()) {
@@ -261,7 +289,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             }
         }
 
-        // 3. Проверка модификаторов атрибутов (урон +1000, скорость, здоровье и т.д.)
         if (blockCustomAttributes) {
             ItemAttributeModifiers modifiers = item.getData(DataComponentTypes.ATTRIBUTE_MODIFIERS);
             if (modifiers != null && !modifiers.modifiers().isEmpty()) {
@@ -274,7 +301,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             }
         }
 
-        // 4. Проверка неванильных зелий (кастомные эффекты, уровни выше 2 или длительность > 10 мин)
         if (blockNonVanillaPotions) {
             PotionContents potion = item.getData(DataComponentTypes.POTION_CONTENTS);
             if (potion != null) {
