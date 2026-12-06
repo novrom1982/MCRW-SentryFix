@@ -1,0 +1,21 @@
+name: MCRW-SentryFix
+version: ${project.version}
+main: ru.mcrealworld.sentryfix.SentryFixPlugin
+api-version: '26.3'
+authors: [novrom1982]
+softdepend: [Sentry]
+description: Закрывает обход Sentry ItemControl через левую руку (OFF_HAND) и заменяет чит-предметы на Какашку.
+
+commands:
+  sentryfix:
+    description: Перезагрузка правил из Sentry item-control.yml
+    usage: /sentryfix reload
+    permission: sentryfix.admin
+
+permissions:
+  sentryfix.admin:
+    description: Доступ к управлению MCRW-SentryFix
+    default: op
+  sentry.bypass.item-control:
+    description: Обход проверки предметов
+    default: false
