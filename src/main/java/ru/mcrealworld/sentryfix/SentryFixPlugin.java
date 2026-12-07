@@ -292,8 +292,17 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         if (blockCustomAttributes) {
             ItemAttributeModifiers modifiers = item.getData(DataComponentTypes.ATTRIBUTE_MODIFIERS);
             if (modifiers != null && !modifiers.modifiers().isEmpty()) {
+                var defaultModifiers = item.getType().getDefaultAttributeModifiers();
                 for (ItemAttributeModifiers.Entry entry : modifiers.modifiers()) {
-                    double amount = Math.abs(entry.modifier().getAmount());
+                    var mod = entry.modifier();
+                    boolean isVanillaDefault = defaultModifiers.get(entry.attribute()).stream()
+                            .anyMatch(def -> def.getKey().equals(mod.getKey())
+                                    && def.getOperation() == mod.getOperation()
+                                    && Double.compare(def.getAmount(), mod.getAmount()) == 0);
+                    if (isVanillaDefault) {
+                        continue;
+                    }
+                    double amount = Math.abs(mod.getAmount());
                     if (amount > maxAttributeAmount) {
                         return true;
                     }
