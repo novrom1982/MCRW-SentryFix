@@ -9,3 +9,5 @@
 
 ### Команды и права
 - `/sentryfix reload` (`sentryfix.admin`) — перечитать правила из конфига Sentry.
+
+Разработано специально для проекта **[MC Real World](http://mcrealworld.ru)**.
