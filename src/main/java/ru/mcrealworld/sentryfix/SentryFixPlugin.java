@@ -21,6 +21,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityPickupItemEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -33,8 +34,10 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.metadata.MetadataValue;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.NotNull;
 
@@ -64,7 +67,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     public void onEnable() {
         reloadSentryRules();
         Bukkit.getPluginManager().registerEvents(this, this);
-        getLogger().info("MCRW-SentryFix активен: полная защита инвентаря и левой руки включена!");
+        getLogger().info("MCRW-SentryFix активен: полная защита инвентаря, левой руки и эффектов включена!");
     }
 
     public void reloadSentryRules() {
@@ -267,12 +270,34 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPotionEffect(EntityPotionEffectEvent event) {
+        if (!enabledModule) return;
+        if (event.getCause() == EntityPotionEffectEvent.Cause.PLUGIN) return;
+        if (!(event.getEntity() instanceof Player player)) return;
+        if (player.hasPermission(BYPASS_PERM)) return;
+
+        PotionEffect newEffect = event.getNewEffect();
+        if (newEffect != null && isIllegalEffect(newEffect)) {
+            event.setCancelled(true);
+            notifyPunishment(player, new ItemStack(Material.POTION));
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                player.getInventory().addItem(createPoopItem());
+                player.updateInventory();
+            });
+        }
+    }
+
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
         if (!enabledModule) return;
         Player player = event.getPlayer();
         if (!player.hasPermission(BYPASS_PERM)) {
-            Bukkit.getScheduler().runTask(this, () -> sanitizeInventory(player));
+            Bukkit.getScheduler().runTask(this, () -> {
+                sanitizeInventory(player);
+                sanitizeActiveEffects(player);
+            });
         }
     }
 
@@ -297,6 +322,61 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         }
     }
 
+    private void sanitizeActiveEffects(Player player) {
+        if (!player.isOnline()) return;
+        if (isEssentialsVanished(player)) return;
+
+        boolean removedAny = false;
+        for (PotionEffect effect : List.copyOf(player.getActivePotionEffects())) {
+            if (isIllegalEffect(effect)) {
+                player.removePotionEffect(effect.getType());
+                removedAny = true;
+            }
+        }
+        if (removedAny) {
+            player.getInventory().addItem(createPoopItem());
+            notifyPunishment(player, new ItemStack(Material.POTION));
+            player.updateInventory();
+        }
+    }
+
+    private boolean isEssentialsVanished(Player player) {
+        for (MetadataValue meta : player.getMetadata("vanished")) {
+            if (meta.asBoolean()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isIllegalEffect(PotionEffect effect) {
+        if (effect.isInfinite() || effect.getDuration() > 20 * 60 * 100) {
+            return true;
+        }
+        PotionEffectType type = effect.getType();
+        int amp = effect.getAmplifier();
+
+        if (type.equals(PotionEffectType.INVISIBILITY)
+                || type.equals(PotionEffectType.NIGHT_VISION)
+                || type.equals(PotionEffectType.WATER_BREATHING)
+                || type.equals(PotionEffectType.FIRE_RESISTANCE)
+                || type.equals(PotionEffectType.BLINDNESS)
+                || type.equals(PotionEffectType.DARKNESS)
+                || type.equals(PotionEffectType.NAUSEA)
+                || type.equals(PotionEffectType.GLOWING)
+                || type.equals(PotionEffectType.SLOW_FALLING)
+                || type.equals(PotionEffectType.DOLPHINS_GRACE)
+                || type.equals(PotionEffectType.CONDUIT_POWER)) {
+            return amp > 0;
+        }
+
+        if (type.equals(PotionEffectType.HERO_OF_THE_VILLAGE)
+                || type.equals(PotionEffectType.BAD_OMEN)) {
+            return amp > 4;
+        }
+
+        return amp > 3;
+    }
     private boolean isIllegalItem(ItemStack item) {
         if (item == null || item.getType().isAir()) {
             return false;
@@ -314,9 +394,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
                 || type == Material.STRUCTURE_VOID
                 || type == Material.JIGSAW
                 || type == Material.DEBUG_STICK
-                || type == Material.LIGHT
-                || type == Material.SPAWNER
-                || type == Material.TRIAL_SPAWNER) {
+                || type == Material.LIGHT) {
             return true;
         }
 
