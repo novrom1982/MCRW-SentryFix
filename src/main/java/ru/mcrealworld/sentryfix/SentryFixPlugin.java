@@ -326,8 +326,8 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         }
 
         if (blockInvalidEnchants) {
-            if (checkEnchantmentMap(item.getData(DataComponentTypes.ENCHANTMENTS))) return true;
-            if (checkEnchantmentMap(item.getData(DataComponentTypes.STORED_ENCHANTMENTS))) return true;
+            if (checkEnchantmentMap(item, item.getData(DataComponentTypes.ENCHANTMENTS), false)) return true;
+            if (checkEnchantmentMap(item, item.getData(DataComponentTypes.STORED_ENCHANTMENTS), true)) return true;
         }
 
         if (blockCustomAttributes) {
@@ -371,7 +371,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         return false;
     }
 
-    private boolean checkEnchantmentMap(ItemEnchantments enchantments) {
+    private boolean checkEnchantmentMap(ItemStack item, ItemEnchantments enchantments, boolean isStoredBook) {
         if (enchantments == null || enchantments.enchantments().isEmpty()) {
             return false;
         }
@@ -380,6 +380,9 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             Enchantment ench = entry.getKey();
             int level = entry.getValue();
             if (level < 1 || level > ench.getMaxLevel()) {
+                return true;
+            }
+            if (!isStoredBook && !ench.canEnchantItem(item)) {
                 return true;
             }
             if (!allowIncompatibleEnchants) {
