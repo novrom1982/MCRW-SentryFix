@@ -57,6 +57,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     private static final int OFFHAND_RAW_SLOT = 45;
     private static final int OFFHAND_INV_SLOT = 40;
 
+
     // Белый список разрешённых брендов клиента (в нижнем регистре)
     private static final Set<String> ALLOWED_BRANDS = Set.of(
             "vanilla",
@@ -67,7 +68,9 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     private static final List<String> BLOCKED_BRAND_KEYWORDS = List.of(
             "fabric", "forge", "neoforge", "quilt", "liteloader", "rift",
             "labymod", "badlion", "lunar", "feather", "meteor", "wurst",
-            "aristois", "impact", "baritone", "litematica", "cheat"
+            "aristois", "impact", "baritone", "litematica", "cheat",
+            "liquidbounce", "fdp", "xray", "freecam", "worldtools", "iris",
+            "seedcracker", "xenon", "replaymod", "flashback", "autoclicker"
     );
 
     // Запрещённые каналы плагинов/модов при регистрации (minecraft:register)
@@ -75,7 +78,10 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             "fabric:", "fml:", "forge:", "neoforge:", "quilt:",
             "litematica:", "malilib:", "worldedit:", "wdl:",
             "xaerominimap:", "xaeroworldmap:", "journeymap:", "voxelmap:",
-            "appleskin:", "labymod:", "badlion:", "lunar:", "inventoryprofiles"
+            "appleskin:", "labymod:", "badlion:", "lunar:", "inventoryprofiles",
+            "meteor", "wurst", "liquidbounce", "fdp", "xray", "freecam",
+            "worldtools", "iris", "itemscroller", "autototem", "cheatutils",
+            "seedcracker", "xenon", "replaymod", "flashback", "accurateblockplacement"
     );
 
     private boolean enabledModule = false;
@@ -111,6 +117,19 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             }
         } else {
             this.clientBlockerEnabled = true;
+        }
+
+        File hackFile = new File(getDataFolder().getParentFile(), "Sentry/modules/hack-blocker.yml");
+        if (hackFile.exists()) {
+            YamlConfiguration hackCfg = YamlConfiguration.loadConfiguration(hackFile);
+            for (String key : hackCfg.getKeys(false)) {
+                String kickText = hackCfg.getString(key + ".on-detect.kick");
+                if (kickText != null && !kickText.isBlank()) {
+                    // Подменяем заголовок Sentry на NC+ для маскировки под бесплатный модуль
+                    String masked = kickText.replace("&5&lSentry", "&5&lNC+");
+                    sentryKickMessages.putIfAbsent(key.toLowerCase(Locale.ROOT), masked);
+                }
+            }
         }
 
         File sentryFile = new File(getDataFolder().getParentFile(), "Sentry/modules/item-control.yml");
@@ -225,6 +244,13 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         if (key.equals("fml")) key = "forge";
         if (key.equals("lunar")) key = "lunarclient";
         if (key.equals("wdl")) key = "world_downloader";
+        if (key.equals("meteor")) key = "meteorclient";
+        if (key.equals("fdp")) key = "fdp-client";
+        if (key.equals("xray")) key = "xray-mod";
+        if (key.equals("worldtools")) key = "worldtools-mod";
+        if (key.equals("iris")) key = "iris-shaders";
+        if (key.equals("xenon")) key = "xenon-client";
+        if (key.equals("autoclicker")) key = "autoclicker-mod";
 
         String rawText = sentryKickMessages.get(key);
         if (rawText == null) {
