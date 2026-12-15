@@ -78,9 +78,9 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             "appleskin:", "labymod:", "badlion:", "lunar:", "inventoryprofiles"
     );
 
-    private boolean enabledModule = true;
+    private boolean enabledModule = false;
     private boolean clientBlockerEnabled = true;
-    private String rawKickMessage = "<red><bold>Доступ запрещён</bold>\n\n<gray>На сервере запрещено использование сторонних модификаций!\n<gray>Причина: <yellow>%reason%\n<gray>Пожалуйста, зайдите с чистого клиента.";
+    private final Map<String, String> sentryKickMessages = new java.util.HashMap<>();
     private boolean blockInvalidEnchants = true;
     private boolean allowIncompatibleEnchants = false;
     private boolean blockCustomAttributes = true;
@@ -98,29 +98,37 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     public void reloadSentryRules() {
         whitelistedMaterials.clear();
 
+        sentryKickMessages.clear();
         File clientFile = new File(getDataFolder().getParentFile(), "Sentry/modules/client-blocker.yml");
         if (clientFile.exists()) {
             YamlConfiguration clientCfg = YamlConfiguration.loadConfiguration(clientFile);
             this.clientBlockerEnabled = clientCfg.getBoolean("module-enabled", true);
-            List<String> msgLines = clientCfg.getStringList("kick-message");
-            if (!msgLines.isEmpty()) {
-                this.rawKickMessage = String.join("\n", msgLines);
-            } else if (clientCfg.isString("kick-message")) {
-                this.rawKickMessage = clientCfg.getString("kick-message", this.rawKickMessage);
-            } else if (clientCfg.isString("messages.kick")) {
-                this.rawKickMessage = clientCfg.getString("messages.kick", this.rawKickMessage);
+            for (String key : clientCfg.getKeys(false)) {
+                String kickText = clientCfg.getString(key + ".on-detect.kick");
+                if (kickText != null && !kickText.isBlank()) {
+                    sentryKickMessages.put(key.toLowerCase(Locale.ROOT), kickText);
+                }
             }
+        } else {
+            this.clientBlockerEnabled = true;
         }
 
         File sentryFile = new File(getDataFolder().getParentFile(), "Sentry/modules/item-control.yml");
         if (!sentryFile.exists()) {
-            getLogger().warning("Файл Sentry/modules/item-control.yml не найден! Используются стандартные строгие правила.");
-            whitelistedMaterials.add(Material.BARRIER);
+            this.enabledModule = false;
+            getLogger().info("Файл Sentry/modules/item-control.yml не найден — проверка предметов отключена (активен только client-blocker).");
             return;
         }
 
         YamlConfiguration cfg = YamlConfiguration.loadConfiguration(sentryFile);
-        this.enabledModule = cfg.getBoolean("enabled", true);
+        this.enabledModule = cfg.contains("module-enabled")
+                ? cfg.getBoolean("module-enabled", false)
+                : cfg.getBoolean("enabled", false);
+
+        if (!this.enabledModule) {
+            getLogger().info("Модуль item-control отключён в конфиге Sentry (module-enabled: false) — проверка предметов неактивна.");
+            return;
+        }
 
         ConfigurationSection ench = cfg.getConfigurationSection("enchantments");
         if (ench != null) {
@@ -170,7 +178,8 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         String channel = event.getChannel().toLowerCase(Locale.ROOT);
         for (String blocked : BLOCKED_CHANNEL_PREFIXES) {
             if (channel.startsWith(blocked) || channel.contains(blocked)) {
-                kickIllegalClient(player, "канал мода: " + event.getChannel());
+                String cleanName = blocked.replace(":", "");
+                kickIllegalClient(player, cleanName, "канал мода: " + event.getChannel());
                 return;
             }
         }
@@ -182,7 +191,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
         String rawBrand = player.getClientBrandName();
         if (rawBrand == null || rawBrand.isBlank()) {
-            kickIllegalClient(player, "скрытый бренд клиента (null)");
+            kickIllegalClient(player, "моды", "скрытый бренд клиента (null)");
             return;
         }
 
@@ -190,40 +199,45 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
         for (String keyword : BLOCKED_BRAND_KEYWORDS) {
             if (normalized.contains(keyword)) {
-                kickIllegalClient(player, "бренд: " + rawBrand);
+                kickIllegalClient(player, keyword, "бренд: " + rawBrand);
                 return;
             }
         }
 
         if (!ALLOWED_BRANDS.contains(normalized)) {
-            kickIllegalClient(player, "нестандартный клиент: " + rawBrand);
+            kickIllegalClient(player, rawBrand, "нестандартный клиент: " + rawBrand);
         }
     }
 
-    private void kickIllegalClient(Player player, String reason) {
+    private void kickIllegalClient(Player player, String clientKey, String logReason) {
         if (!player.isOnline()) return;
 
-        getLogger().warning("[ClientBlocker] Заблокирован вход " + player.getName() + " (" + reason + ")");
+        getLogger().warning("[ClientBlocker] Заблокирован вход " + player.getName() + " (" + logReason + ")");
         Component adminAlert = MM.deserialize("<dark_purple><bold>[NC+]</bold> <yellow>" + player.getName()
-                + " <gray>попытался зайти с запрещённым клиентом (<red>" + reason + "<gray>)!");
+                + " <gray>попытался зайти с запрещённым клиентом (<red>" + logReason + "<gray>)!");
         for (Player online : Bukkit.getOnlinePlayers()) {
             if (online.hasPermission("sentryfix.admin") && !online.equals(player)) {
                 online.sendMessage(adminAlert);
             }
         }
 
-        String formatted = rawKickMessage
-                .replace("%reason%", reason)
-                .replace("{reason}", reason)
-                .replace("%brand%", reason)
-                .replace("{brand}", reason);
+        String key = clientKey.toLowerCase(Locale.ROOT);
+        if (key.equals("fml")) key = "forge";
+        if (key.equals("lunar")) key = "lunarclient";
+        if (key.equals("wdl")) key = "world_downloader";
 
-        Component kickMsg = formatted.contains("&") || formatted.contains("§")
-                ? net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacyAmpersand().deserialize(formatted)
-                : MM.deserialize(formatted);
+        String rawText = sentryKickMessages.get(key);
+        if (rawText == null) {
+            String displayName = clientKey.substring(0, 1).toUpperCase(Locale.ROOT) + clientKey.substring(1);
+            rawText = "&5&lNC+\n&cВам запрещено использовать " + displayName + " на этом сервере!";
+        }
 
+        Component kickMsg = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+                .legacyAmpersand()
+                .deserialize(rawText);
         player.kick(kickMsg);
     }
+
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSwapHands(PlayerSwapHandItemsEvent event) {
