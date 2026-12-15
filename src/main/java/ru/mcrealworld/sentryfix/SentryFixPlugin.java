@@ -80,6 +80,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
     private boolean enabledModule = true;
     private boolean clientBlockerEnabled = true;
+    private String rawKickMessage = "<red><bold>Доступ запрещён</bold>\n\n<gray>На сервере запрещено использование сторонних модификаций!\n<gray>Причина: <yellow>%reason%\n<gray>Пожалуйста, зайдите с чистого клиента.";
     private boolean blockInvalidEnchants = true;
     private boolean allowIncompatibleEnchants = false;
     private boolean blockCustomAttributes = true;
@@ -101,8 +102,14 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         if (clientFile.exists()) {
             YamlConfiguration clientCfg = YamlConfiguration.loadConfiguration(clientFile);
             this.clientBlockerEnabled = clientCfg.getBoolean("module-enabled", true);
-        } else {
-            this.clientBlockerEnabled = true;
+            List<String> msgLines = clientCfg.getStringList("kick-message");
+            if (!msgLines.isEmpty()) {
+                this.rawKickMessage = String.join("\n", msgLines);
+            } else if (clientCfg.isString("kick-message")) {
+                this.rawKickMessage = clientCfg.getString("kick-message", this.rawKickMessage);
+            } else if (clientCfg.isString("messages.kick")) {
+                this.rawKickMessage = clientCfg.getString("messages.kick", this.rawKickMessage);
+            }
         }
 
         File sentryFile = new File(getDataFolder().getParentFile(), "Sentry/modules/item-control.yml");
@@ -205,14 +212,19 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             }
         }
 
-        Component kickMsg = MM.deserialize(
-                "<dark_purple><bold>NC+</bold>\n\n" +
-                "<red>На сервере разрешён вход только с официального (ванильного) клиента или OptiFine!\n" +
-                "<gray>Обнаружено: <yellow>" + reason + "\n" +
-                "<gray>Отключите Fabric, Forge, NeoForge и сторонние моды."
-        );
+        String formatted = rawKickMessage
+                .replace("%reason%", reason)
+                .replace("{reason}", reason)
+                .replace("%brand%", reason)
+                .replace("{brand}", reason);
+
+        Component kickMsg = formatted.contains("&") || formatted.contains("§")
+                ? net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacyAmpersand().deserialize(formatted)
+                : MM.deserialize(formatted);
+
         player.kick(kickMsg);
     }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSwapHands(PlayerSwapHandItemsEvent event) {
         if (!enabledModule) return;
