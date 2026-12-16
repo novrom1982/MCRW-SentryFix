@@ -7,7 +7,9 @@ import io.papermc.paper.datacomponent.item.PotionContents;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.command.Command;
@@ -37,19 +39,22 @@ import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.metadata.MetadataValue;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.NotNull;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-public final class SentryFixPlugin extends JavaPlugin implements Listener {
+public final class SentryFixPlugin extends JavaPlugin implements Listener, PluginMessageListener {
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
     private static final String BYPASS_ITEM_PERM = "sentry.bypass.item-control";
@@ -57,14 +62,11 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     private static final int OFFHAND_RAW_SLOT = 45;
     private static final int OFFHAND_INV_SLOT = 40;
 
-
-    // Белый список разрешённых брендов клиента (в нижнем регистре)
     private static final Set<String> ALLOWED_BRANDS = Set.of(
             "vanilla",
             "optifine"
     );
 
-    // Запрещённые подстроки в бренде клиента
     private static final List<String> BLOCKED_BRAND_KEYWORDS = List.of(
             "fabric", "forge", "neoforge", "quilt", "liteloader", "rift",
             "labymod", "badlion", "lunar", "feather", "meteor", "wurst",
@@ -73,7 +75,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             "seedcracker", "xenon", "replaymod", "flashback", "autoclicker"
     );
 
-    // Запрещённые каналы плагинов/модов при регистрации (minecraft:register)
     private static final List<String> BLOCKED_CHANNEL_PREFIXES = List.of(
             "fabric:", "fml:", "forge:", "neoforge:", "quilt:",
             "litematica:", "malilib:", "worldedit:", "wdl:",
@@ -86,25 +87,31 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
     private boolean enabledModule = false;
     private boolean clientBlockerEnabled = true;
-    private final Map<String, String> sentryKickMessages = new java.util.HashMap<>();
     private boolean blockInvalidEnchants = true;
     private boolean allowIncompatibleEnchants = false;
     private boolean blockCustomAttributes = true;
     private double maxAttributeAmount = 5.0;
     private boolean blockNonVanillaPotions = true;
     private final Set<Material> whitelistedMaterials = EnumSet.noneOf(Material.class);
+    private final Map<String, String> sentryKickMessages = new HashMap<>();
 
     @Override
     public void onEnable() {
         reloadSentryRules();
         Bukkit.getPluginManager().registerEvents(this, this);
-        getLogger().info("MCRW-SentryFix v1.2.0 активен: защита инвентаря + жёсткий фильтр клиентов включены!");
+        Bukkit.getMessenger().registerIncomingPluginChannel(this, "minecraft:brand", this);
+        Bukkit.getMessenger().registerIncomingPluginChannel(this, "minecraft:register", this);
+        getLogger().info("MCRW-SentryFix v1.3.0 активен: защита инвентаря + жёсткий фильтр клиентов и анти-спуфер включены!");
     }
 
+    @Override
+    public void onDisable() {
+        Bukkit.getMessenger().unregisterIncomingPluginChannel(this);
+    }
     public void reloadSentryRules() {
         whitelistedMaterials.clear();
-
         sentryKickMessages.clear();
+
         File clientFile = new File(getDataFolder().getParentFile(), "Sentry/modules/client-blocker.yml");
         if (clientFile.exists()) {
             YamlConfiguration clientCfg = YamlConfiguration.loadConfiguration(clientFile);
@@ -125,7 +132,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             for (String key : hackCfg.getKeys(false)) {
                 String kickText = hackCfg.getString(key + ".on-detect.kick");
                 if (kickText != null && !kickText.isBlank()) {
-                    // Подменяем заголовок Sentry на NC+ для маскировки под бесплатный модуль
                     String masked = kickText.replace("&5&lSentry", "&5&lNC+");
                     sentryKickMessages.putIfAbsent(key.toLowerCase(Locale.ROOT), masked);
                 }
@@ -135,7 +141,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         File sentryFile = new File(getDataFolder().getParentFile(), "Sentry/modules/item-control.yml");
         if (!sentryFile.exists()) {
             this.enabledModule = false;
-            getLogger().info("Файл Sentry/modules/item-control.yml не найден — проверка предметов отключена (активен только client-blocker).");
+            getLogger().info("Правила загружены (item-control: false [файл не найден], client-blocker: " + clientBlockerEnabled + ")");
             return;
         }
 
@@ -145,7 +151,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
                 : cfg.getBoolean("enabled", false);
 
         if (!this.enabledModule) {
-            getLogger().info("Модуль item-control отключён в конфиге Sentry (module-enabled: false) — проверка предметов неактивна.");
+            getLogger().info("Правила загружены (item-control: false, client-blocker: " + clientBlockerEnabled + ")");
             return;
         }
 
@@ -186,7 +192,26 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         return true;
     }
 
-    // ==================== ФИЛЬТР МОДОВ И КЛИЕНТОВ ====================
+    @Override
+    public void onPluginMessageReceived(@NotNull String channel, @NotNull Player player, byte @NotNull [] message) {
+        if (!clientBlockerEnabled || !player.isOnline()) return;
+        if (player.hasPermission(BYPASS_CLIENT_PERM)) return;
+
+        if (channel.equalsIgnoreCase("minecraft:brand")) {
+            String rawPayload = new String(message, StandardCharsets.UTF_8).trim();
+            String cleaned = rawPayload.replaceAll("^[\\x00-\\x1F]+", "").trim();
+            if (!cleaned.isEmpty()) {
+                inspectBrandString(player, cleaned);
+            }
+        } else if (channel.equalsIgnoreCase("minecraft:register")) {
+            String payload = new String(message, StandardCharsets.UTF_8);
+            for (String regChannel : payload.split("\0")) {
+                if (!regChannel.isBlank()) {
+                    inspectChannelName(player, regChannel.trim());
+                }
+            }
+        }
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onChannelRegister(PlayerRegisterChannelEvent event) {
@@ -194,19 +219,30 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         Player player = event.getPlayer();
         if (player.hasPermission(BYPASS_CLIENT_PERM)) return;
 
-        String channel = event.getChannel().toLowerCase(Locale.ROOT);
+        inspectChannelName(player, event.getChannel());
+    }
+
+    private boolean inspectChannelName(Player player, String rawChannel) {
+        String channel = rawChannel.toLowerCase(Locale.ROOT);
         for (String blocked : BLOCKED_CHANNEL_PREFIXES) {
             if (channel.startsWith(blocked) || channel.contains(blocked)) {
                 String cleanName = blocked.replace(":", "");
-                kickIllegalClient(player, cleanName, "канал мода: " + event.getChannel());
+                kickIllegalClient(player, cleanName, "канал мода: " + rawChannel);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void checkClientEnvironment(Player player) {
+        if (!clientBlockerEnabled || !player.isOnline()) return;
+        if (player.hasPermission(BYPASS_CLIENT_PERM)) return;
+
+        for (String registeredChannel : player.getListeningPluginChannels()) {
+            if (inspectChannelName(player, registeredChannel)) {
                 return;
             }
         }
-    }
-
-    private void checkClientBrand(Player player) {
-        if (!clientBlockerEnabled || !player.isOnline()) return;
-        if (player.hasPermission(BYPASS_CLIENT_PERM)) return;
 
         String rawBrand = player.getClientBrandName();
         if (rawBrand == null || rawBrand.isBlank()) {
@@ -214,6 +250,10 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             return;
         }
 
+        inspectBrandString(player, rawBrand);
+    }
+
+    private void inspectBrandString(Player player, String rawBrand) {
         String normalized = rawBrand.trim().toLowerCase(Locale.ROOT);
 
         for (String keyword : BLOCKED_BRAND_KEYWORDS) {
@@ -233,7 +273,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
         getLogger().warning("[ClientBlocker] Заблокирован вход " + player.getName() + " (" + logReason + ")");
         Component adminAlert = MM.deserialize("<dark_purple><bold>[NC+]</bold> <yellow>" + player.getName()
-                + " <gray>попытался зайти с запрещённым клиентом (<red>" + logReason + "<gray>)!");
+                + " <gray>заблокирован за запрещённый клиент (<red>" + logReason + "<gray>)!");
         for (Player online : Bukkit.getOnlinePlayers()) {
             if (online.hasPermission("sentryfix.admin") && !online.equals(player)) {
                 online.sendMessage(adminAlert);
@@ -258,13 +298,9 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             rawText = "&5&lNC+\n&cВам запрещено использовать " + displayName + " на этом сервере!";
         }
 
-        Component kickMsg = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
-                .legacyAmpersand()
-                .deserialize(rawText);
+        Component kickMsg = LegacyComponentSerializer.legacyAmpersand().deserialize(rawText);
         player.kick(kickMsg);
     }
-
-
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSwapHands(PlayerSwapHandItemsEvent event) {
         if (!enabledModule) return;
@@ -317,8 +353,20 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onInventoryCreative(InventoryCreativeEvent event) {
-        if (!enabledModule) return;
         if (!(event.getWhoClicked() instanceof Player player)) return;
+
+        if (clientBlockerEnabled && player.getGameMode() != GameMode.CREATIVE && !player.hasPermission(BYPASS_CLIENT_PERM)) {
+            event.setCancelled(true);
+            Bukkit.getScheduler().runTask(this, () -> {
+                if (!player.isOnline()) return;
+                player.setItemOnCursor(null);
+                player.updateInventory();
+                kickIllegalClient(player, "чит-клиент", "пакет креатива в режиме " + player.getGameMode().name());
+            });
+            return;
+        }
+
+        if (!enabledModule) return;
         if (player.hasPermission(BYPASS_ITEM_PERM)) return;
 
         ItemStack cursor = event.getCursor();
@@ -440,8 +488,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         Player player = event.getPlayer();
 
-        // Проверяем бренд клиента через 15 тиков (когда пакет minecraft:brand уже точно дошёл через Velocity)
-        Bukkit.getScheduler().runTaskLater(this, () -> checkClientBrand(player), 15L);
+        Bukkit.getScheduler().runTaskLater(this, () -> checkClientEnvironment(player), 15L);
 
         if (enabledModule && !player.hasPermission(BYPASS_ITEM_PERM)) {
             Bukkit.getScheduler().runTask(this, () -> {
@@ -450,7 +497,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
             });
         }
     }
-
     private void sanitizeInventory(Player player) {
         if (!player.isOnline()) return;
         PlayerInventory inv = player.getInventory();
@@ -629,7 +675,7 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
         ItemStack poop = new ItemStack(Material.BROWN_DYE, 1);
         ItemMeta meta = poop.getItemMeta();
         if (meta != null) {
-            Component displayName = MM.deserialize("<#6E472B>💩 Какашка")
+            Component displayName = MM.deserialize("<#6E472B><bold>💩 Какашка</bold>")
                     .decoration(TextDecoration.ITALIC, false);
             meta.displayName(displayName);
             meta.lore(List.of(
@@ -644,13 +690,13 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener {
     }
 
     private void notifyPunishment(Player player, ItemStack item) {
-        player.sendMessage(MM.deserialize("<#6E472B>[MCRW] <red>Читерские предметы запрещены! Держите Какашку."));
+        player.sendMessage(MM.deserialize("<#6E472B><bold>[MCRW]</bold> <red>Читерские предметы запрещены! Держите <bold>Какашку</bold>."));
         player.playSound(player.getLocation(), Sound.ENTITY_SLIME_SQUISH, 1.0f, 0.6f);
 
         String itemName = (item != null && !item.getType().isAir()) ? item.getType().name() : "UNKNOWN";
         getLogger().warning("Игрок " + player.getName() + " пытался использовать запрещённый предмет (" + itemName + ") — заменено на Какашку!");
 
-        Component adminAlert = MM.deserialize("<#6E472B>[MCRW-SentryFix] <yellow>" + player.getName()
+        Component adminAlert = MM.deserialize("<#6E472B><bold>[MCRW-SentryFix]</bold> <yellow>" + player.getName()
                 + " <gray>попытался использовать чит-предмет <red>" + itemName + "<gray>!");
         for (Player online : Bukkit.getOnlinePlayers()) {
             if (online.hasPermission("sentryfix.admin") && !online.equals(player)) {
