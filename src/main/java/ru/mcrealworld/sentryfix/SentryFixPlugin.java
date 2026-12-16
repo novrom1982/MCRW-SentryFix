@@ -100,7 +100,6 @@ public final class SentryFixPlugin extends JavaPlugin implements Listener, Plugi
         reloadSentryRules();
         Bukkit.getPluginManager().registerEvents(this, this);
         Bukkit.getMessenger().registerIncomingPluginChannel(this, "minecraft:brand", this);
-        Bukkit.getMessenger().registerIncomingPluginChannel(this, "minecraft:register", this);
         getLogger().info("MCRW-SentryFix v1.3.0 активен: защита инвентаря + жёсткий фильтр клиентов и анти-спуфер включены!");
     }
 
